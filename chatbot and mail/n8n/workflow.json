@@ -1,0 +1,174 @@
+{
+  "name": "Chatbot + News Mailer (All-in-One)",
+  "nodes": [
+
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ollama-ask",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "Chatbot Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, -300],
+      "webhookId": "ollama-ask-prod"
+    },
+
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:11434/api/chat",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"model\": \"llama3\",\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are a helpful AI assistant. Answer clearly and concisely.\" },\n    { \"role\": \"user\",   \"content\": \"{{ $json.question }}\" }\n  ],\n  \"stream\": false\n}",
+        "options": { "timeout": 120000 }
+      },
+      "id": "node-ollama-chat",
+      "name": "Ollama Chat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [240, -300]
+    },
+
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ answer: $('Ollama Chat').item.json.message.content }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              { "name": "Content-Type", "value": "application/json" },
+              { "name": "Access-Control-Allow-Origin", "value": "*" }
+            ]
+          }
+        }
+      },
+      "id": "node-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [480, -300]
+    },
+
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 30 }] }
+      },
+      "id": "node-schedule",
+      "name": "News Schedule (Every 30 min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [0, 100]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Fetch RSS feeds from 16 English channels across 3 categories\nconst channels = [\n  // Breaking / General\n  { name: 'BBC News',         url: 'https://feeds.bbci.co.uk/news/rss.xml',                         flag: '📡', type: 'breaking' },\n  { name: 'CNN',              url: 'http://rss.cnn.com/rss/edition.rss',                            flag: '📡', type: 'breaking' },\n  { name: 'Reuters',          url: 'https://feeds.reuters.com/reuters/topNews',                     flag: '📡', type: 'breaking' },\n  { name: 'Al Jazeera',       url: 'https://www.aljazeera.com/xml/rss/all.xml',                    flag: '📡', type: 'breaking' },\n  { name: 'NPR News',         url: 'https://feeds.npr.org/1001/rss.xml',                           flag: '📡', type: 'breaking' },\n  { name: 'The Guardian',     url: 'https://www.theguardian.com/world/rss',                        flag: '📡', type: 'breaking' },\n  // Business\n  { name: 'Bloomberg',        url: 'https://feeds.bloomberg.com/markets/news.rss',                  flag: '💼', type: 'business' },\n  { name: 'Financial Times',  url: 'https://www.ft.com/rss/home',                                  flag: '💼', type: 'business' },\n  { name: 'CNBC',             url: 'https://www.cnbc.com/id/10001147/device/rss/rss.html',         flag: '💼', type: 'business' },\n  { name: 'Economic Times',   url: 'https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms', flag: '💼', type: 'business' },\n  { name: 'Moneycontrol',     url: 'https://www.moneycontrol.com/rss/business.xml',                flag: '💼', type: 'business' },\n  // Sports\n  { name: 'ESPN',             url: 'https://www.espn.com/espn/rss/news',                           flag: '🏆', type: 'sports' },\n  { name: 'BBC Sport',        url: 'https://feeds.bbci.co.uk/sport/rss.xml',                       flag: '🏆', type: 'sports' },\n  { name: 'Cricbuzz',         url: 'https://www.cricbuzz.com/rss-feeds/cricket-news',              flag: '🏏', type: 'sports' },\n  { name: 'Sky Sports',       url: 'https://www.skysports.com/rss/12040',                          flag: '🏆', type: 'sports' },\n  { name: 'Sports Illustrated', url: 'https://www.si.com/rss/si_originals.rss',                   flag: '🏆', type: 'sports' }\n];\n\nconst allHeadlines = [];\nfor (const ch of channels) {\n  try {\n    const response = await Promise.race([\n      this.helpers.httpRequest({\n        method: 'GET', url: ch.url,\n        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; n8n-bot/1.0)' }\n      }),\n      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 10000))\n    ]);\n    const xml = typeof response === 'string' ? response : JSON.stringify(response);\n    const items = xml.match(/<item>[\\s\\S]*?<\\/item>/g) || [];\n    items.slice(0, 3).forEach(item => {\n      const title = (item.match(/<title><!\\[CDATA\\[([\\s\\S]*?)\\]\\]><\\/title>/) || item.match(/<title>([\\s\\S]*?)<\\/title>/))?.[1]?.replace(/<[^>]+>/g,'').trim() || '';\n      const desc  = (item.match(/<description><!\\[CDATA\\[([\\s\\S]*?)\\]\\]><\\/description>/) || item.match(/<description>([\\s\\S]*?)<\\/description>/))?.[1]?.replace(/<[^>]+>/g,'').trim().slice(0,250) || '';\n      const link  = (item.match(/<link>([\\s\\S]*?)<\\/link>/) || item.match(/<guid[^>]*>([\\s\\S]*?)<\\/guid>/))?.[1]?.trim() || '';\n      const date  = item.match(/<pubDate>([\\s\\S]*?)<\\/pubDate>/)?.[1]?.trim() || '';\n      if (title) allHeadlines.push({ title, desc, link, date, source: ch.name, flag: ch.flag, type: ch.type });\n    });\n  } catch(e) { console.log('Failed: ' + ch.name); }\n}\nconsole.log('Total headlines: ' + allHeadlines.length);\nreturn allHeadlines.map(h => ({ json: h }));"
+      },
+      "id": "node-fetch",
+      "name": "Fetch All 16 Feeds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 100]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Score urgency with rule-based fallback (works even without Ollama)\nconst URGENT = ['breaking','urgent','alert','emergency','crisis','attack','killed','dead','disaster','war','earthquake','flood','explosion','crash','shooting','bomb','terror','fire','arrest','verdict','election','sanctions','collapse','surge','record'];\nconst items = $input.all();\n\nreturn items.map(item => {\n  const d = item.json;\n  const text = (d.title + ' ' + d.desc).toLowerCase();\n  const hits = URGENT.filter(w => text.includes(w)).length;\n  let urgency = Math.min(10, 4 + hits * 2);\n  if (d.type === 'business' || d.type === 'sports') urgency = Math.max(urgency, 5);\n  const breaking = urgency >= 6 ? 'yes' : 'no';\n  return { json: { ...d, urgency, breaking } };\n});"
+      },
+      "id": "node-score",
+      "name": "Score Urgency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 100]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Build 3 separate HTML emails\nconst items = $input.all();\nconst now = new Date().toLocaleString('en-IN', { timeZone:'Asia/Kolkata', dateStyle:'full', timeStyle:'short' });\n\nconst breakingList = items.filter(i => i.json.breaking === 'yes' || i.json.urgency >= 6).sort((a,b) => b.json.urgency - a.json.urgency).slice(0,8);\nconst businessList = items.filter(i => i.json.type === 'business').sort((a,b) => b.json.urgency - a.json.urgency).slice(0,8);\nconst sportsList   = items.filter(i => i.json.type === 'sports').sort((a,b) => b.json.urgency - a.json.urgency).slice(0,8);\n\nfunction buildRows(list) {\n  if (!list.length) return '<tr><td style=\"padding:20px;color:#888;text-align:center;\">No stories available</td></tr>';\n  const grouped = {};\n  list.forEach(i => {\n    const d = i.json;\n    if (!grouped[d.source]) grouped[d.source] = { flag: d.flag, articles: [] };\n    grouped[d.source].articles.push(d);\n  });\n  let html = '';\n  for (const [src, data] of Object.entries(grouped)) {\n    html += `<tr><td style=\"background:#1a2530;color:#7ecfee;padding:8px 14px;font-weight:bold;font-size:13px;font-family:Arial,sans-serif;\">${data.flag} ${src}</td></tr>`;\n    data.articles.forEach(a => {\n      html += `<tr><td style=\"padding:12px 14px;border-bottom:1px solid #1e3040;background:#0d1820;\">\n        <div style=\"margin-bottom:6px;\"><span style=\"color:#64b5f6;font-size:11px;\">⚡ Urgency: ${a.urgency}/10</span></div>\n        <a href=\"${a.link}\" style=\"color:#90caf9;font-weight:bold;font-size:14px;text-decoration:none;line-height:1.5;\">${a.title}</a><br/>\n        <small style=\"color:#546e7a;line-height:1.6;display:block;margin:4px 0;\">${a.desc}</small>\n        <small style=\"color:#37474f;\">📅 ${a.date}</small>\n      </td></tr>`;\n    });\n    html += '<tr><td style=\"height:8px;background:#07090a;\"></td></tr>';\n  }\n  return html;\n}\n\nfunction wrapEmail(gradient, icon, title, subtitle, count, rows) {\n  return `<!DOCTYPE html><html><body style=\"margin:0;padding:0;background:#07090a;font-family:Arial,sans-serif;\">\n<div style=\"max-width:700px;margin:0 auto;padding:20px;\">\n  <div style=\"background:linear-gradient(135deg,${gradient});padding:28px;border-radius:12px;text-align:center;margin-bottom:20px;\">\n    <h1 style=\"margin:0;color:#fff;font-size:26px;\">${icon} ${title}</h1>\n    <p style=\"margin:10px 0 0;color:rgba(255,255,255,0.8);font-size:13px;\">${subtitle} &nbsp;·&nbsp; ${count} stories &nbsp;·&nbsp; ${now}</p>\n  </div>\n  <table style=\"width:100%;border-collapse:collapse;border-radius:8px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.4);\">${rows}</table>\n  <div style=\"text-align:center;padding:16px;margin-top:16px;background:#0d1820;border-radius:8px;\">\n    <small style=\"color:#37474f;font-size:11px;\">🤖 Powered by n8n + Ollama llama3 &nbsp;|&nbsp; Auto-generated every 30 minutes</small>\n  </div>\n</div></body></html>`;\n}\n\nconst breakingHtml = wrapEmail('#b71c1c,#e53935', '🔴', 'Breaking News Alert',   'Top urgent stories from global channels', breakingList.length, buildRows(breakingList));\nconst businessHtml = wrapEmail('#0d47a1,#1565c0', '💼', 'Business & Market News', 'Latest from top financial channels',       businessList.length, buildRows(businessList));\nconst sportsHtml   = wrapEmail('#1b5e20,#2e7d32', '🏆', 'Sports News Roundup',    'Latest scores and sports updates',          sportsList.length,   buildRows(sportsList));\n\nreturn [{ json: { breakingHtml, businessHtml, sportsHtml, breakingCount: breakingList.length, businessCount: businessList.length, sportsCount: sportsList.length } }];"
+      },
+      "id": "node-build",
+      "name": "Build 3 HTML Emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 100]
+    },
+
+    {
+      "parameters": {
+        "sendTo": "parvathichegireddy9699@gmail.com",
+        "subject": "=🔴 Breaking News: {{ $json.breakingCount }} Urgent Stories | {{ $now.toFormat('dd MMM yyyy, HH:mm') }}",
+        "message": "={{ $json.breakingHtml }}",
+        "options": { "appendAttribution": false }
+      },
+      "id": "node-email-breaking",
+      "name": "Send Breaking News Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [960, -60],
+      "credentials": {
+        "gmailOAuth2": { "id": "fIwTD7TXsBmnNX4Z", "name": "Gmail account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "sendTo": "parvathichegireddy9699@gmail.com",
+        "subject": "=💼 Business News: {{ $json.businessCount }} Market Stories | {{ $now.toFormat('dd MMM yyyy, HH:mm') }}",
+        "message": "={{ $json.businessHtml }}",
+        "options": { "appendAttribution": false }
+      },
+      "id": "node-email-business",
+      "name": "Send Business News Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [960, 100],
+      "credentials": {
+        "gmailOAuth2": { "id": "fIwTD7TXsBmnNX4Z", "name": "Gmail account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "sendTo": "parvathichegireddy9699@gmail.com",
+        "subject": "=🏆 Sports News: {{ $json.sportsCount }} Stories | {{ $now.toFormat('dd MMM yyyy, HH:mm') }}",
+        "message": "={{ $json.sportsHtml }}",
+        "options": { "appendAttribution": false }
+      },
+      "id": "node-email-sports",
+      "name": "Send Sports News Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [960, 260],
+      "credentials": {
+        "gmailOAuth2": { "id": "fIwTD7TXsBmnNX4Z", "name": "Gmail account" }
+      }
+    }
+
+  ],
+
+  "connections": {
+    "Chatbot Webhook":           { "main": [[{ "node": "Ollama Chat",              "type": "main", "index": 0 }]] },
+    "Ollama Chat":               { "main": [[{ "node": "Respond to Webhook",       "type": "main", "index": 0 }]] },
+    "News Schedule (Every 30 min)": { "main": [[{ "node": "Fetch All 16 Feeds",   "type": "main", "index": 0 }]] },
+    "Fetch All 16 Feeds":        { "main": [[{ "node": "Score Urgency",            "type": "main", "index": 0 }]] },
+    "Score Urgency":             { "main": [[{ "node": "Build 3 HTML Emails",      "type": "main", "index": 0 }]] },
+    "Build 3 HTML Emails": {
+      "main": [[
+        { "node": "Send Breaking News Email", "type": "main", "index": 0 },
+        { "node": "Send Business News Email", "type": "main", "index": 0 },
+        { "node": "Send Sports News Email",   "type": "main", "index": 0 }
+      ]]
+    }
+  },
+
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": { "instanceId": "62537616173c710854d797fd99c9d0a72244111120a2402b863708b095688b4a" },
+  "tags": [{ "name": "chatbot" }, { "name": "news-mailer" }, { "name": "all-in-one" }]
+}
